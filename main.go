@@ -256,7 +256,8 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 	if !strings.HasPrefix(r.ID, "https://") {
 		return sdk.Playable{}, errors.New("not a link this plugin made")
 	}
-	if p.get("mode", "stream") == "download" { // kept already? (no lookup needed: the file has the names)
+	keep := r.Keep || p.get("mode", "stream") == "download" // r.Keep: d in the library browser
+	if keep { // kept already? (no lookup needed: the file has the names)
 		if id := videoID(r.ID); id != "" {
 			p.mu.Lock()
 			dir := p.cache
@@ -278,6 +279,9 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 	artist, title := split(in.entry)
 	it := sdk.Item{ID: r.ID, Kind: "track", Title: title, Artist: artist, Album: in.Album, Duration: in.Duration}
 	if in.live() {
+		if r.Keep {
+			return sdk.Playable{}, errors.New("live streams can't be downloaded (they never end)")
+		}
 		it.Title = liveDate.ReplaceAllString(it.Title, "") // yt-dlp puts today's date and time on a live title
 		if in.MediaURL == "" {
 			return sdk.Playable{}, errors.New("that live stream has no address to play")
@@ -285,7 +289,6 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		it.Live, it.Duration = true, 0
 		return sdk.Playable{URL: in.MediaURL, Item: it}, nil
 	}
-	keep := p.get("mode", "stream") == "download"
 	if !keep && strings.Contains(r.ID, "soundcloud.com") && in.MediaURL != "" {
 		return sdk.Playable{URL: in.MediaURL, Item: it}, nil
 	}

@@ -4,7 +4,7 @@ A source plugin for [YAAP Radio](https://github.com/JMThomas00/yaap): search **Y
 **SoundCloud** from YAAP's library browser, and play what you find on the station like a song from your own shelf.
 Songs **stream** by default, nothing kept: SoundCloud songs and live streams play straight from the web; YouTube songs
 (YouTube turns other players away) are fetched into temporary space just before they play and forgotten after. Or
-**download and keep** them, in a folder you choose (with readable names: "Artist - Title [id].m4a"). Either way they
+**download and keep** them (all of them, or just one: **d** on a song in the library browser), in a folder you choose (with readable names: "Artist - Title [id].m4a"). Either way they
 play like your own music: crossfades, talk-ups, the visualizer, and a DJ who introduces them.
 
 **Live streams** (24/7 radios like Lofi Girl) play on until you skip them (Alt+→), with the DJ dropping in over them

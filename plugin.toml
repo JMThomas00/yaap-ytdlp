@@ -1,7 +1,7 @@
 [plugin]
 id = "ytdlp"
 name = "yt-dlp"
-version = "0.3.0"
+version = "0.4.0"
 description = "YouTube Music, YouTube and SoundCloud as sources in the library browser: songs play on the station like your own (downloaded once, cached, crossfaded)."
 kind = "source"
 entry = "yaap-ytdlp"

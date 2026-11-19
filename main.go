@@ -257,7 +257,7 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		return sdk.Playable{}, errors.New("not a link this plugin made")
 	}
 	keep := r.Keep || p.get("mode", "stream") == "download" // r.Keep: d in the library browser
-	if keep { // kept already? (no lookup needed: the file has the names)
+	if keep {                                               // kept already? (no lookup needed: the file has the names)
 		if id := videoID(r.ID); id != "" {
 			p.mu.Lock()
 			dir := p.cache

@@ -1,0 +1,35 @@
+[plugin]
+id = "ytdlp"
+name = "yt-dlp"
+version = "0.1.0"
+description = "Find songs on YouTube, YouTube Music or SoundCloud and play them on the station like your own: downloaded once, cached, crossfaded."
+kind = "source"
+entry = "yaap-ytdlp"
+protocol = 1
+repo = "JMThomas00/yaap-ytdlp"
+services = ["YouTube", "YouTube Music", "SoundCloud"]
+needs = ["yt-dlp", "ffmpeg"]
+
+[[settings]]
+key = "where"
+label = "Search on"
+type = "choice"
+options = ["music=YouTube Music (songs)", "youtube=YouTube", "soundcloud=SoundCloud"]
+default = "music"
+note = "where a search looks first"
+
+[[settings]]
+key = "longest"
+label = "Longest song"
+type = "choice"
+options = ["10=10 minutes", "20=20 minutes", "60=An hour (mixes)"]
+default = "20"
+note = "longer results are left out"
+
+[[settings]]
+key = "cache_gb"
+label = "Keep downloads up to"
+type = "choice"
+options = ["1=1 GB", "2=2 GB", "5=5 GB", "20=20 GB"]
+default = "2"
+note = "the oldest are deleted beyond this"

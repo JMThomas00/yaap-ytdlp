@@ -67,17 +67,17 @@ func (p *plugin) get(k, def string) string {
 // ---------- search ----------
 
 type entry struct {
-	ID         string  `json:"id"`
-	Title      string  `json:"title"`
-	URL        string  `json:"url"`
-	WebURL     string  `json:"webpage_url"`
-	Duration   float64 `json:"duration"`
-	Channel    string  `json:"channel"`
-	Uploader   string  `json:"uploader"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	URL        string   `json:"url"`
+	WebURL     string   `json:"webpage_url"`
+	Duration   float64  `json:"duration"`
+	Channel    string   `json:"channel"`
+	Uploader   string   `json:"uploader"`
 	Artists    []string `json:"artists"`
-	Track      string  `json:"track"`
-	Album      string  `json:"album"`
-	ViewCount  int64   `json:"view_count"`
+	Track      string   `json:"track"`
+	Album      string   `json:"album"`
+	ViewCount  int64    `json:"view_count"`
 	Thumbnails []struct {
 		URL   string `json:"url"`
 		Width int    `json:"width"`
@@ -217,60 +217,140 @@ func views(n int64) string {
 	return fmt.Sprintf("%d views", n)
 }
 
-// ---------- resolve: download once, keep it ----------
+// ---------- resolve: stream it, or fetch it ----------
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
+type info struct {
+	entry
+	ID       string `json:"id"`
+	MediaURL string `json:"url"`
+}
+
+// lookup is what yt-dlp knows about a link, with the address of its best audio.
+func lookup(ctx context.Context, link string) (info, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "yt-dlp", "-j", "--no-playlist", "--no-warnings",
+		"-f", "bestaudio[ext=m4a]/bestaudio/best", link).Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return info{}, fmt.Errorf("yt-dlp: %s", firstLine(string(ee.Stderr)))
+		}
+		return info{}, fmt.Errorf("yt-dlp: %v", err)
+	}
+	var in info
+	if err := json.Unmarshal(out, &in); err != nil {
+		return info{}, errors.New("yt-dlp gave something unexpected")
+	}
+	in.WebURL = link
+	return in, nil
+}
+
+// resolve hands the station something to play. Live streams and SoundCloud songs play straight from the web
+// (nothing saved). YouTube songs can't (YouTube turns players other than its own away), so in "stream" mode they're
+// fetched into temporary space just before they play and forgotten after; in "download" mode they're kept, in the
+// folder chosen in the settings.
 func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playable, error) {
 	if !strings.HasPrefix(r.ID, "https://") {
 		return sdk.Playable{}, errors.New("not a link this plugin made")
 	}
-	key := unsafe.ReplaceAllString(strings.TrimPrefix(strings.TrimPrefix(r.ID, "https://"), "www."), "_")
-	if len(key) > 120 {
-		key = key[len(key)-120:]
+	if p.get("mode", "stream") == "download" { // kept already? (no lookup needed: the file has the names)
+		if id := videoID(r.ID); id != "" {
+			p.mu.Lock()
+			dir := p.cache
+			if f := p.settings["folder"]; f != "" {
+				dir = f
+			}
+			p.mu.Unlock()
+			if have, _ := filepath.Glob(filepath.Join(dir, "*["+glob(id)+"].*")); len(have) > 0 && !strings.HasSuffix(have[0], ".part") {
+				now := time.Now()
+				_ = os.Chtimes(have[0], now, now)
+				return sdk.Playable{Path: have[0]}, nil // the station reads the names from its tags
+			}
+		}
+	}
+	in, err := lookup(ctx, r.ID)
+	if err != nil {
+		return sdk.Playable{}, err
+	}
+	artist, title := split(in.entry)
+	it := sdk.Item{ID: r.ID, Kind: "track", Title: title, Artist: artist, Album: in.Album, Duration: in.Duration}
+	if in.live() {
+		it.Title = liveDate.ReplaceAllString(it.Title, "") // yt-dlp puts today's date and time on a live title
+		if in.MediaURL == "" {
+			return sdk.Playable{}, errors.New("that live stream has no address to play")
+		}
+		it.Live, it.Duration = true, 0
+		return sdk.Playable{URL: in.MediaURL, Item: it}, nil
+	}
+	keep := p.get("mode", "stream") == "download"
+	if !keep && strings.Contains(r.ID, "soundcloud.com") && in.MediaURL != "" {
+		return sdk.Playable{URL: in.MediaURL, Item: it}, nil
 	}
 	p.mu.Lock()
+	dir := filepath.Join(p.cache, "temporary")
+	if keep {
+		dir = p.cache
+		if f := p.settings["folder"]; f != "" {
+			dir = f
+		}
+	}
+	key := unsafe.ReplaceAllString(in.ID, "_")
+	if key == "" {
+		key = unsafe.ReplaceAllString(r.ID, "_")
+	}
 	lock := p.busy[key]
 	if lock == nil {
 		lock = &sync.Mutex{}
 		p.busy[key] = lock
 	}
-	cache := p.cache
 	p.mu.Unlock()
 	lock.Lock()
 	defer lock.Unlock()
-
-	if have, _ := filepath.Glob(filepath.Join(cache, key+".*")); len(have) > 0 {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return sdk.Playable{}, fmt.Errorf("can't use %s: %v", dir, err)
+	}
+	defer p.tidy()
+	// Already here? Files are named "<artist> - <title> [<id>].<ext>", so the id finds them.
+	if have, _ := filepath.Glob(filepath.Join(dir, "*["+glob(key)+"].*")); len(have) > 0 {
 		for _, f := range have {
-			if !strings.HasSuffix(f, ".part") && !strings.HasSuffix(f, ".json") {
+			if !strings.HasSuffix(f, ".part") && !strings.HasSuffix(f, ".ytdl") {
 				now := time.Now()
-				_ = os.Chtimes(f, now, now) // kept longest by the cache's tidy-up
-				return p.playable(f, key)
+				_ = os.Chtimes(f, now, now) // the tidy-up keeps it longest
+				return sdk.Playable{Path: f, Item: it}, nil
 			}
 		}
 	}
-	sdk.Status("Downloading…")
+	name := cleanName(artist + " - " + title)
+	if artist == "" {
+		name = cleanName(title)
+	}
+	tmpl := filepath.Join(dir, name+" ["+key+"].%(ext)s")
+	if keep {
+		sdk.Status("Downloading " + title + "…")
+	} else {
+		sdk.Status("Fetching " + title + "…")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
-	tmpl := filepath.Join(cache, key+".%(ext)s")
 	var out []byte
-	var err error
 	for try := 0; try < 3; try++ { // YouTube refuses now and then (HTTP 403); a moment later it usually doesn't
 		if try > 0 {
-			sdk.Status(fmt.Sprintf("Downloading… (try %d)", try+1))
+			sdk.Status(fmt.Sprintf("Fetching %s… (try %d)", title, try+1))
 			time.Sleep(time.Duration(try*2) * time.Second)
 		}
 		out, err = exec.CommandContext(ctx, "yt-dlp", "--no-playlist", "--no-warnings", "--retries", "3",
 			"--fragment-retries", "3", "-f", "bestaudio[ext=m4a]/bestaudio/best", "-x", "--audio-quality", "0",
-			"--embed-metadata", "--write-info-json", "--match-filter", "!is_live & live_status!=is_upcoming",
+			"--embed-metadata", "--match-filter", "!is_live & live_status!=is_upcoming",
 			"-o", tmpl, "--print", "after_move:filepath", r.ID).Output()
 		if err == nil || ctx.Err() != nil {
 			break
 		}
 	}
-	defer p.tidy()
 	if err != nil {
-		sdk.Status("Download failed")
+		sdk.Status("Couldn't get " + title)
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 			return sdk.Playable{}, fmt.Errorf("yt-dlp: %s", firstLine(string(ee.Stderr)))
@@ -278,33 +358,44 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		return sdk.Playable{}, fmt.Errorf("yt-dlp: %v", err)
 	}
 	path := strings.TrimSpace(lastLine(string(out)))
-	if path == "" { // the filter skipped it: a live stream would record forever
-		sdk.Status("Ready · " + p.cacheWords())
-		return sdk.Playable{}, errors.New("that's a live stream: those can't play on the station yet")
+	if path == "" {
+		return sdk.Playable{}, errors.New("that's a live stream that hasn't started")
 	}
 	if _, err := os.Stat(path); err != nil {
 		return sdk.Playable{}, errors.New("yt-dlp didn't say where it put the song")
 	}
-	pl, err := p.playable(path, key)
-	if err == nil && pl.Artist != "" { // the station reads the file's tags: make them the clean names
-		retag(path, pl.Artist, pl.Title)
+	if artist != "" { // the station reads the file's tags: make them the clean names
+		retag(path, artist, title)
 	}
 	sdk.Status("Ready · " + p.cacheWords())
-	return pl, err
+	return sdk.Playable{Path: path, Item: it}, nil
 }
 
-// playable is a cached file with what its info file says about it.
-func (p *plugin) playable(path, key string) (sdk.Playable, error) {
-	pl := sdk.Playable{Path: path}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(path), key+".info.json"))
-	if err == nil {
-		var e entry
-		if json.Unmarshal(b, &e) == nil {
-			a, t := split(e)
-			pl.Item = sdk.Item{ID: e.WebURL, Kind: "track", Title: t, Artist: a, Album: e.Album, Duration: e.Duration}
-		}
+var liveDate = regexp.MustCompile(`\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}$`)
+
+// videoID is a YouTube link's v= (the id its files are named with), or "".
+func videoID(link string) string {
+	u, err := url.Parse(link)
+	if err != nil || !strings.Contains(u.Host, "youtube.com") {
+		return ""
 	}
-	return pl, nil
+	return unsafe.ReplaceAllString(u.Query().Get("v"), "_")
+}
+
+var badName = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
+
+// cleanName is a title safe as a file name.
+func cleanName(s string) string {
+	s = strings.TrimSpace(badName.ReplaceAllString(s, " "))
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120])
+	}
+	return s
+}
+
+// glob escapes the pattern characters in an id.
+func glob(s string) string {
+	return strings.NewReplacer("[", "[[]", "]", "[]]", "*", "[*]", "?", "[?]").Replace(s)
 }
 
 // retag writes the clean artist and title into the file (a copy, swapped in), so the station shows them.
@@ -318,14 +409,14 @@ func retag(path, artist, title string) {
 	}
 }
 
-// tidy deletes the least recently played downloads beyond the cache size.
+// tidy: temporary fetches go after six hours (they've played by then) or beyond the size limit, oldest first; kept
+// songs in YAAP's own cache beyond the limit too. Songs in a folder you chose are yours: never deleted.
 func (p *plugin) tidy() {
 	gb, _ := strconv.ParseFloat(p.get("cache_gb", "2"), 64)
 	limit := int64(gb * (1 << 30))
 	p.mu.Lock()
 	cache := p.cache
 	p.mu.Unlock()
-	ents, _ := os.ReadDir(cache)
 	type f struct {
 		path string
 		size int64
@@ -333,13 +424,21 @@ func (p *plugin) tidy() {
 	}
 	var files []f
 	var total int64
-	for _, e := range ents {
-		info, err := e.Info()
-		if err != nil || e.IsDir() || strings.HasSuffix(e.Name(), ".json") {
-			continue
+	for _, dir := range []string{filepath.Join(cache, "temporary"), cache} {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			info, err := e.Info()
+			if err != nil || e.IsDir() {
+				continue
+			}
+			path := filepath.Join(dir, e.Name())
+			if dir != cache && time.Since(info.ModTime()) > 6*time.Hour {
+				_ = os.Remove(path)
+				continue
+			}
+			files = append(files, f{path, info.Size(), info.ModTime()})
+			total += info.Size()
 		}
-		files = append(files, f{filepath.Join(cache, e.Name()), info.Size(), info.ModTime()})
-		total += info.Size()
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].at.Before(files[j].at) })
 	for _, x := range files {
@@ -347,8 +446,6 @@ func (p *plugin) tidy() {
 			break
 		}
 		_ = os.Remove(x.path)
-		base := strings.TrimSuffix(x.path, filepath.Ext(x.path))
-		_ = os.Remove(base + ".info.json")
 		total -= x.size
 	}
 }
@@ -357,16 +454,25 @@ func (p *plugin) cacheWords() string {
 	p.mu.Lock()
 	cache := p.cache
 	p.mu.Unlock()
-	ents, _ := os.ReadDir(cache)
 	var n int
 	var total int64
+	dir := cache
+	if p.get("mode", "stream") == "download" {
+		if f := p.get("folder", ""); f != "" {
+			dir = f
+		}
+	}
+	ents, _ := os.ReadDir(dir)
 	for _, e := range ents {
-		if info, err := e.Info(); err == nil && !e.IsDir() && !strings.HasSuffix(e.Name(), ".json") {
+		if info, err := e.Info(); err == nil && !e.IsDir() && strings.Contains(e.Name(), " [") {
 			n++
 			total += info.Size()
 		}
 	}
-	return fmt.Sprintf("%d songs kept (%.1f GB)", n, float64(total)/(1<<30))
+	if p.get("mode", "stream") == "stream" {
+		return "streaming (YouTube songs fetched just before they play)"
+	}
+	return fmt.Sprintf("%d songs kept in %s (%.1f GB)", n, dir, float64(total)/(1<<30))
 }
 
 func firstLine(s string) string {

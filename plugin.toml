@@ -1,7 +1,7 @@
 [plugin]
 id = "ytdlp"
 name = "yt-dlp"
-version = "0.2.0"
+version = "0.3.0"
 description = "YouTube Music, YouTube and SoundCloud as sources in the library browser: songs play on the station like your own (downloaded once, cached, crossfaded)."
 kind = "source"
 entry = "yaap-ytdlp"
@@ -9,6 +9,21 @@ protocol = 1
 repo = "JMThomas00/yaap-ytdlp"
 services = ["YouTube", "YouTube Music", "SoundCloud"]
 needs = ["yt-dlp", "ffmpeg"]
+
+[[settings]]
+key = "mode"
+label = "Songs"
+type = "choice"
+options = ["stream=Stream: nothing kept", "download=Download and keep them"]
+default = "stream"
+note = "SoundCloud and live streams play straight from the web; YouTube songs are fetched just before they play"
+
+[[settings]]
+key = "folder"
+label = "Download folder"
+type = "folder"
+default = ""
+note = "where kept songs go (Download and keep); empty: YAAP's own cache, which the size limit keeps tidy"
 
 [[settings]]
 key = "longest"
@@ -20,8 +35,8 @@ note = "longer results are left out"
 
 [[settings]]
 key = "cache_gb"
-label = "Keep downloads up to"
+label = "Space for songs"
 type = "choice"
 options = ["1=1 GB", "2=2 GB", "5=5 GB", "20=20 GB"]
 default = "2"
-note = "the oldest are deleted beyond this"
+note = "YAAP's own cache and temporary space; the oldest go first (a folder you chose is never cleaned)"

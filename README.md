@@ -11,8 +11,11 @@ the visualizer, and a DJ who introduces it.
 ## Install
 In YAAP: **Settings → Plugins**, pick **yt-dlp**, Enter. Or type the repo: `JMThomas00/yaap-ytdlp`.
 
+Each service is its own source in the library browser (Ctrl+L, then `[` / `]`): **YouTube Music** (songs, with clean
+artist and album names: a little slower), **YouTube** and **SoundCloud**. Live streams (24/7 radios like Lofi Girl)
+show as LIVE but can't play on the station yet.
+
 ## Settings
-- **Search on**: YouTube Music (songs, with clean artist and album names: a little slower), YouTube, or SoundCloud.
 - **Longest song**: longer results (hour-long mixes) are left out.
 - **Keep downloads up to**: 1–20 GB; the least recently played are deleted beyond it.
 

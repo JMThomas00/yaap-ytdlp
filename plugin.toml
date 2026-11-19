@@ -1,22 +1,14 @@
 [plugin]
 id = "ytdlp"
 name = "yt-dlp"
-version = "0.1.0"
-description = "Find songs on YouTube, YouTube Music or SoundCloud and play them on the station like your own: downloaded once, cached, crossfaded."
+version = "0.2.0"
+description = "YouTube Music, YouTube and SoundCloud as sources in the library browser: songs play on the station like your own (downloaded once, cached, crossfaded)."
 kind = "source"
 entry = "yaap-ytdlp"
 protocol = 1
 repo = "JMThomas00/yaap-ytdlp"
 services = ["YouTube", "YouTube Music", "SoundCloud"]
 needs = ["yt-dlp", "ffmpeg"]
-
-[[settings]]
-key = "where"
-label = "Search on"
-type = "choice"
-options = ["music=YouTube Music (songs)", "youtube=YouTube", "soundcloud=SoundCloud"]
-default = "music"
-note = "where a search looks first"
 
 [[settings]]
 key = "longest"

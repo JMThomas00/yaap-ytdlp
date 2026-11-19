@@ -41,7 +41,8 @@ func main() {
 				return sdk.Welcome{}, errors.New("yt-dlp isn't installed (it's in most package managers: yt-dlp)")
 			}
 			sdk.Status("yt-dlp " + strings.TrimSpace(string(v)) + " · " + p.cacheWords())
-			return sdk.Welcome{Protocol: sdk.Protocol, Provides: []string{"search", "resolve"}}, nil
+			return sdk.Welcome{Protocol: sdk.Protocol, Provides: []string{"search", "resolve"}, Sources: []sdk.Source{
+				{ID: "music", Name: "YouTube Music"}, {ID: "youtube", Name: "YouTube"}, {ID: "soundcloud", Name: "SoundCloud"}}}, nil
 		},
 		Settings: func(ctx context.Context, s map[string]string) error {
 			p.mu.Lock()
@@ -81,13 +82,20 @@ type entry struct {
 		URL   string `json:"url"`
 		Width int    `json:"width"`
 	} `json:"thumbnails"`
-	IEKey string `json:"ie_key"`
+	IEKey      string `json:"ie_key"`
+	LiveStatus string `json:"live_status"`
 }
+
+func (e entry) live() bool { return e.LiveStatus == "is_live" || e.LiveStatus == "is_upcoming" }
 
 func (p *plugin) search(ctx context.Context, q sdk.SearchRequest) ([]sdk.Item, error) {
 	limit := max(1, min(q.Limit, 30))
 	var target string
-	switch p.get("where", "music") {
+	where := q.Source
+	if where == "" {
+		where = "music"
+	}
+	switch where {
 	case "soundcloud":
 		target = fmt.Sprintf("scsearch%d:%s", limit, q.Query)
 	case "youtube":
@@ -112,13 +120,13 @@ func (p *plugin) search(ctx context.Context, q sdk.SearchRequest) ([]sdk.Item, e
 	if err := json.Unmarshal(out, &res); err != nil {
 		return nil, fmt.Errorf("yt-dlp gave something unexpected: %v", err)
 	}
-	if p.get("where", "music") == "music" { // YouTube Music's list has titles only: look each one up, five at a time
+	if where == "music" { // YouTube Music's list has titles only: look each one up, five at a time
 		enrich(ctx, res.Entries)
 	}
 	longest, _ := strconv.Atoi(p.get("longest", "20"))
 	var items []sdk.Item
 	for _, e := range res.Entries {
-		if e.Duration > 0 && longest > 0 && e.Duration > float64(longest*60) {
+		if !e.live() && e.Duration > 0 && longest > 0 && e.Duration > float64(longest*60) {
 			continue
 		}
 		link := e.WebURL
@@ -136,6 +144,9 @@ func (p *plugin) search(ctx context.Context, q sdk.SearchRequest) ([]sdk.Item, e
 		}
 		if e.ViewCount > 0 {
 			it.Note = views(e.ViewCount)
+		}
+		if e.live() {
+			it.Live, it.Note = true, "live"
 		}
 		items = append(items, it)
 		if len(items) >= limit {
@@ -251,7 +262,8 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		}
 		out, err = exec.CommandContext(ctx, "yt-dlp", "--no-playlist", "--no-warnings", "--retries", "3",
 			"--fragment-retries", "3", "-f", "bestaudio[ext=m4a]/bestaudio/best", "-x", "--audio-quality", "0",
-			"--embed-metadata", "--write-info-json", "-o", tmpl, "--print", "after_move:filepath", r.ID).Output()
+			"--embed-metadata", "--write-info-json", "--match-filter", "!is_live & live_status!=is_upcoming",
+			"-o", tmpl, "--print", "after_move:filepath", r.ID).Output()
 		if err == nil || ctx.Err() != nil {
 			break
 		}
@@ -266,6 +278,10 @@ func (p *plugin) resolve(ctx context.Context, r sdk.ResolveRequest) (sdk.Playabl
 		return sdk.Playable{}, fmt.Errorf("yt-dlp: %v", err)
 	}
 	path := strings.TrimSpace(lastLine(string(out)))
+	if path == "" { // the filter skipped it: a live stream would record forever
+		sdk.Status("Ready · " + p.cacheWords())
+		return sdk.Playable{}, errors.New("that's a live stream: those can't play on the station yet")
+	}
 	if _, err := os.Stat(path); err != nil {
 		return sdk.Playable{}, errors.New("yt-dlp didn't say where it put the song")
 	}

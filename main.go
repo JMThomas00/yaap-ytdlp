@@ -1,6 +1,7 @@
-// yaap-ytdlp: a YAAP Radio source plugin. Searches YouTube Music, YouTube or SoundCloud with yt-dlp; a song the
-// station wants to play is downloaded once (best audio, its title and artist written into the file) into the
-// plugin's cache and handed to the station as a file, so it plays like a song from the shelf.
+// yaap-ytdlp: a YAAP Radio source plugin. YouTube Music, YouTube and SoundCloud, each a tab in the library browser
+// with pages like the shelf's and Spotify's (a search in sections; artists, albums, playlists, channels, sets). A song
+// the station wants to play goes through yt-dlp: streamed, or downloaded once (best audio, its title and artist
+// written into the file) and handed to the station as a file, so it plays like a song from the shelf.
 package main
 
 import (
@@ -26,7 +27,11 @@ type plugin struct {
 	mu       sync.Mutex
 	settings map[string]string
 	cache    string
+	data     string                 // the plugin's own folder (recent searches)
 	busy     map[string]*sync.Mutex // one download per song at a time
+	artists  map[string]*artistPage // YouTube Music artists lately opened (their second page needs the first)
+	recentMu sync.Mutex
+	searches map[string]cachedPage // searches lately made (ten minutes)
 }
 
 func main() {
@@ -34,15 +39,15 @@ func main() {
 	sdk.Serve(sdk.Plugin{
 		Hello: func(ctx context.Context, h sdk.Hello) (sdk.Welcome, error) {
 			p.mu.Lock()
-			p.settings, p.cache = h.Settings, h.CacheDir
+			p.settings, p.cache, p.data = h.Settings, h.CacheDir, h.DataDir
 			p.mu.Unlock()
 			v, err := exec.CommandContext(ctx, "yt-dlp", "--version").Output()
 			if err != nil {
 				return sdk.Welcome{}, errors.New("yt-dlp isn't installed (it's in most package managers: yt-dlp)")
 			}
 			sdk.Status("yt-dlp " + strings.TrimSpace(string(v)) + " · " + p.cacheWords())
-			return sdk.Welcome{Protocol: sdk.Protocol, Provides: []string{"search", "resolve"}, Sources: []sdk.Source{
-				{ID: "music", Name: "YouTube Music"}, {ID: "youtube", Name: "YouTube"}, {ID: "soundcloud", Name: "SoundCloud"}}}, nil
+			return sdk.Welcome{Protocol: sdk.Protocol, Provides: []string{"search", "resolve", "browse"}, Sources: []sdk.Source{
+				{ID: "music", Name: "YouTube Music", Pages: true}, {ID: "youtube", Name: "YouTube", Pages: true}, {ID: "soundcloud", Name: "SoundCloud", Pages: true}}}, nil
 		},
 		Settings: func(ctx context.Context, s map[string]string) error {
 			p.mu.Lock()
@@ -52,6 +57,7 @@ func main() {
 		},
 		Search:  p.search,
 		Resolve: p.resolve,
+		Browse:  p.browse,
 	})
 }
 
@@ -82,8 +88,11 @@ type entry struct {
 		URL   string `json:"url"`
 		Width int    `json:"width"`
 	} `json:"thumbnails"`
-	IEKey      string `json:"ie_key"`
-	LiveStatus string `json:"live_status"`
+	IEKey            string `json:"ie_key"`
+	LiveStatus       string `json:"live_status"`
+	UploaderURL      string `json:"uploader_url"`
+	ChannelFollowers int64  `json:"channel_follower_count"`
+	Count            int    `json:"playlist_count"`
 }
 
 func (e entry) live() bool { return e.LiveStatus == "is_live" || e.LiveStatus == "is_upcoming" }
@@ -94,6 +103,15 @@ func (p *plugin) search(ctx context.Context, q sdk.SearchRequest) ([]sdk.Item, e
 	where := q.Source
 	if where == "" {
 		where = "music"
+	}
+	if where == "music" { // YouTube Music's own search: names, albums and lengths in one answer
+		if items, err := ytmSearch(ctx, q.Query, ytmFilters[0].params); err == nil && len(items) > 0 {
+			items = p.shortEnough(items)
+			if len(items) > limit {
+				items = items[:limit]
+			}
+			return items, nil
+		}
 	}
 	switch where {
 	case "soundcloud":
@@ -184,7 +202,7 @@ func enrich(ctx context.Context, es []entry) {
 	wg.Wait()
 }
 
-var noise = regexp.MustCompile(`(?i)\s*[\(\[](official( music| lyric)? video|official audio|lyrics?( video)?|audio|hd|hq|4k|visuali[sz]er|music video|remastered( \d{4})?)[\)\]]`)
+var noise = regexp.MustCompile(`(?i)\s*[\(\[](official( music| lyric)? video|official audio|(official )?visuali[sz]er|lyrics?( video)?|audio|hd|hq|4k|music video|remastered( \d{4})?)[\)\]]`)
 
 // split finds the artist and title: the site's own (YouTube Music), "Artist - Title", or the channel.
 func split(e entry) (artist, title string) {
@@ -195,8 +213,10 @@ func split(e entry) (artist, title string) {
 	if len(e.Artists) > 0 {
 		return strings.Join(e.Artists, ", "), title
 	}
-	if a, t, ok := strings.Cut(title, " - "); ok && e.Track == "" {
-		return strings.TrimSpace(a), strings.TrimSpace(t)
+	for _, dash := range []string{" - ", " – ", " — "} {
+		if a, t, ok := strings.Cut(title, dash); ok && e.Track == "" {
+			return strings.TrimSpace(a), strings.TrimSpace(t)
+		}
 	}
 	ch := e.Channel
 	if ch == "" {
